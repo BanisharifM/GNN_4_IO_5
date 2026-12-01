@@ -183,3 +183,25 @@ catboost_info/*
 # logs/*
 *.nc4
 *.darshan
+
+# Local run outputs and third-party source copies
+/core.python.*
+/aiio-master/
+/aiio-master.zip
+/e2e_decomp_optimized_12384257.csv
+**/logs/
+**/.aris/
+**/.ruff_cache/
+/cluster2026/data/
+/cluster2026/results/
+/real_applications/results/
+
+# Internal review and rebuttal working notes
+/cluster2026/REBUTTAL_*
+/cluster2026/rebuttal*
+/cluster2026/reviews.md
+/cluster2026/INTEGRITY_SWEEP.md
+/cluster2026/concern_matrix.md
+/cluster2026/REFERENCES_AUDIT.md
+/real_applications/aris_idea_review_2026-11-17/
+/real_applications/whole_paper_idea_audit_2026-11-21/
