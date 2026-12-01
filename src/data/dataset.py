@@ -36,7 +36,8 @@ class IOPerformanceGraphDataset(InMemoryDataset):
         pre_filter=None,
         use_edge_weights: bool = True,
         dtype: torch.dtype = torch.float64,
-        lazy_load: bool = True
+        lazy_load: bool = True,
+        force_reload: bool = False,
     ):
         """
         Args:
@@ -47,6 +48,9 @@ class IOPerformanceGraphDataset(InMemoryDataset):
             use_edge_weights: Whether to use similarity scores as edge weights
             dtype: Data type (default float64 for precision)
             lazy_load: Whether to use lazy loading for memory efficiency
+            force_reload: If True, re-run process() for an existing cache.
+                Required when the same `root` is reused
+                across runs whose inputs (e.g. graph size, k value) differ.
         """
         self.similarity_pt_path = Path(similarity_pt_path)
         self.similarity_npz_path = Path(similarity_npz_path)
@@ -54,16 +58,18 @@ class IOPerformanceGraphDataset(InMemoryDataset):
         self.use_edge_weights = use_edge_weights
         self.dtype = dtype
         self.lazy_load = lazy_load
-        
+
         # Cache for lazy loading
         self._edge_index = None
         self._edge_weight = None
         self._node_features = None
         self._targets = None
         self._num_nodes = None
-        
-        super().__init__(root, transform, pre_transform, pre_filter)
-        self.data, self.slices = torch.load(self.processed_paths[0])
+
+        super().__init__(root, transform, pre_transform, pre_filter,
+                         force_reload=force_reload)
+        # The local processed cache contains PyG Data objects, not only tensors.
+        self.data, self.slices = torch.load(self.processed_paths[0], weights_only=False)
         
     @property
     def raw_file_names(self):
@@ -134,11 +140,20 @@ class IOPerformanceGraphDataset(InMemoryDataset):
         try:
             # First try to load from NPZ (contains preprocessed features)
             if self.similarity_npz_path.exists():
-                npz_data = np.load(self.similarity_npz_path)
-                
-                if 'features' in npz_data and 'target' in npz_data:
-                    features = torch.tensor(npz_data['features'], dtype=self.dtype)
-                    targets = torch.tensor(npz_data['target'], dtype=self.dtype)
+                with np.load(self.similarity_npz_path) as npz_data:
+                    if 'features' in npz_data and 'target' in npz_data:
+                        features = torch.tensor(npz_data['features'], dtype=self.dtype)
+                        targets = torch.tensor(npz_data['target'], dtype=self.dtype)
+                    else:
+                        features = targets = None
+
+                if features is not None:
+                    if features.ndim != 2:
+                        raise ValueError(f"Expected a 2D feature array, got {features.shape}")
+                    if features.shape[0] != num_nodes:
+                        raise ValueError(f"Feature rows {features.shape[0]} != num_nodes {num_nodes}")
+                    if targets.shape[0] != num_nodes:
+                        raise ValueError(f"Target rows {targets.shape[0]} != num_nodes {num_nodes}")
                     
                     logger.info(f"Features loaded from NPZ: shape {features.shape}")
                     

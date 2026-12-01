@@ -22,6 +22,7 @@ warnings.filterwarnings('ignore')
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.data.dataset import IOPerformanceGraphDataset
+from src.data.registered_split import load_registered_split, sha256
 from src.data.loaders import AdaptiveDataLoader
 from src.models.gat import create_gat_model
 from src.training.trainer import IOPerformanceTrainer
@@ -68,6 +69,15 @@ def set_seed(seed: int):
     np.random.seed(seed)
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
+
+
+def poor_test_nodes(targets: torch.Tensor, test_mask: torch.Tensor,
+                    limit: int = 5) -> torch.Tensor:
+    """Select low-bandwidth test jobs without broadcasting the node mask."""
+    labels = targets.reshape(-1)
+    if test_mask.ndim != 1 or labels.numel() != test_mask.numel():
+        raise ValueError("test mask and target lengths differ")
+    return torch.where((labels < labels.median()) & test_mask)[0][:limit]
 
 
 def main(args):
@@ -117,6 +127,22 @@ def main(args):
         config['data']['similarity_pt_path'] = args.similarity_pt
         config['data']['similarity_npz_path'] = args.similarity_npz
         config['data']['features_csv_path'] = args.features_csv
+        if args.registered_split:
+            if not args.registered_summary or not args.registered_corpus:
+                raise ValueError("registered split requires summary and corpus paths")
+            config['data']['registered_split_path'] = args.registered_split
+            config['data']['registered_summary_path'] = args.registered_summary
+            config['data']['registered_corpus_path'] = args.registered_corpus
+
+        # Per-run cache root override.
+        # Using a single shared root across runs causes PyG's InMemoryDataset
+        # to load a stale cache from the first run that wrote it, silently
+        # ignoring subsequent --similarity-pt / --features-csv arguments.
+        # GRAPHXIO_CACHE_ROOT lets the SLURM template assign each run its
+        # own cache directory derived from RUN_NAME.
+        cache_root_env = os.environ.get('GRAPHXIO_CACHE_ROOT')
+        if cache_root_env:
+            config['data']['root'] = cache_root_env
         
     else:
         # Default configuration when no config file is provided
@@ -163,6 +189,9 @@ def main(args):
         }
 
     
+    if args.validation_only and args.interpret:
+        raise ValueError("interpretability requires a selected model, not a validation trial")
+
     # Convert dtype string from config to torch dtype
     dtype_map = {
         'float32': torch.float32,
@@ -217,7 +246,8 @@ def main(args):
         features_csv_path=config['data']['features_csv_path'],
         use_edge_weights=True,
         dtype=dtype,
-        lazy_load=True
+        lazy_load=True,
+        force_reload=args.force_reload,
     )
     
     data = dataset[0]  # Get the graph
@@ -225,18 +255,29 @@ def main(args):
     logger.info(f"Features: {data.x.shape}, Targets: {data.y.shape}")
     
     # Get train/val/test splits
-    splits = dataset.get_splits(
-        train_ratio=config['data']['train_ratio'],
-        val_ratio=config['data']['val_ratio'],
-        test_ratio=config['data']['test_ratio'],
-        seed=config['experiment']['seed'],
-        stratify=config['data']['stratify']
-    )
+    if 'registered_split_path' in config['data']:
+        split_path = Path(config['data']['registered_split_path'])
+        summary_path = Path(config['data']['registered_summary_path'])
+        corpus_path = Path(config['data']['registered_corpus_path'])
+        splits = load_registered_split(
+            split_path, summary_path, corpus_path,
+            data.x.cpu().numpy(), data.y.cpu().numpy().reshape(-1),
+        )
+        logger.info("Registered split SHA-256: %s", sha256(split_path))
+    else:
+        splits = dataset.get_splits(
+            train_ratio=config['data']['train_ratio'],
+            val_ratio=config['data']['val_ratio'],
+            test_ratio=config['data']['test_ratio'],
+            seed=config['experiment']['seed'],
+            stratify=config['data']['stratify']
+        )
     
     # Add masks to data
     data.train_mask = splits['train_mask']
     data.val_mask = splits['val_mask']
-    data.test_mask = splits['test_mask']
+    if not args.validation_only:
+        data.test_mask = splits['test_mask']
     
     # ============= Setup Data Loader =============
     logger.info("\n" + "="*40)
@@ -254,7 +295,9 @@ def main(args):
     )
     
     # Get appropriate loader
-    data_loader = loader.get_loader(splits)
+    loader_splits = {key: value for key, value in splits.items()
+                     if not args.validation_only or key != 'test_mask'}
+    data_loader = loader.get_loader(loader_splits)
     
     # Check memory
     memory_stats = loader.get_memory_stats()
@@ -274,6 +317,7 @@ def main(args):
         dropout=config['model']['dropout'],
         residual=config['model']['residual'],
         layer_norm=config['model']['layer_norm'],
+        layer_norm_mode=config['model'].get('layer_norm_mode', 'graph'),
         feature_augmentation=config['model']['feature_augmentation'],
         dtype=dtype
     )
@@ -311,14 +355,15 @@ def main(args):
     logger.info("="*40)
     logger.info(f"Training for {config['training']['epochs']} epochs")
     logger.info(f"Early stopping patience: {config['training']['early_stopping_patience']}")
-    logger.info(f"AIIO Best Baseline: {trainer.aiio_baselines['Best']}")
-    logger.info(f"AIIO LightGBM: {trainer.aiio_baselines['LightGBM']}")
+    if not args.validation_only:
+        logger.info(f"Historical AIIO Best Baseline: {trainer.aiio_baselines['Best']}")
+        logger.info(f"Historical AIIO LightGBM: {trainer.aiio_baselines['LightGBM']}")
     
     # Train model
     history = trainer.train(
         train_data=data_loader if isinstance(data_loader, dict) else data_loader,
         val_data=data_loader if isinstance(data_loader, dict) else data_loader,
-        test_data=data_loader if isinstance(data_loader, dict) else data_loader,
+        test_data=None if args.validation_only else data_loader,
         epochs=config['training']['epochs'],
         early_stopping_patience=config['training']['early_stopping_patience'],
         verbose=True
@@ -332,16 +377,19 @@ def main(args):
     # Load best model
     trainer.load_checkpoint()
     
-    # Evaluate on test set
-    if isinstance(data_loader, dict):
+    # Test is held back while validation selects a configuration.
+    if args.validation_only:
+        test_metrics = None
+    elif isinstance(data_loader, dict):
         test_metrics = trainer.evaluate(data_loader['test'])
     else:
         test_metrics = trainer.evaluate(data_loader, data_loader.test_mask)
     
     # Compare with AIIO
     metrics_calculator = PerformanceMetrics()
-    comparison = metrics_calculator.compare_with_aiio(test_metrics)
-    metrics_calculator.print_comparison(test_metrics)
+    comparison = None if test_metrics is None else metrics_calculator.compare_with_aiio(test_metrics)
+    if test_metrics is not None:
+        metrics_calculator.print_comparison(test_metrics)
     
     # Save results
     results = {
@@ -351,6 +399,9 @@ def main(args):
         'best_epoch': trainer.best_epoch,
         'training_history': history
     }
+    if 'registered_split_path' in config['data']:
+        results['registered_split_sha256'] = sha256(Path(config['data']['registered_split_path']))
+        results['registered_corpus_sha256'] = sha256(Path(config['data']['registered_corpus_path']))
     
     results_path = save_dir / 'results.json'
     with open(results_path, 'w') as f:
@@ -390,8 +441,7 @@ def main(args):
         )
         
         # Analyze sample nodes with poor performance
-        poor_performance_mask = data.y < data.y.median()
-        poor_nodes = torch.where(poor_performance_mask & data.test_mask)[0][:5]
+        poor_nodes = poor_test_nodes(data.y, data.test_mask)
         
         logger.info(f"Analyzing {len(poor_nodes)} poor-performing nodes")
         
@@ -445,6 +495,9 @@ def main(args):
     logger.info("TRAINING COMPLETE!")
     logger.info("="*80)
     logger.info(f"Best validation RMSE: {trainer.best_val_rmse:.4f}")
+    if test_metrics is None:
+        logger.info("Test set remains unscored during validation selection")
+        return trainer.best_val_rmse
     logger.info(f"Test RMSE: {test_metrics['rmse']:.4f}")
     
     # Final comparison with AIIO
@@ -468,6 +521,14 @@ if __name__ == "__main__":
                         help='Path to similarity graph NumPy file')
     parser.add_argument('--features-csv', type=str, required=True,
                         help='Path to normalized features CSV')
+    parser.add_argument('--registered-split', type=str,
+                        help='Path to frozen train/val/test IDs')
+    parser.add_argument('--registered-summary', type=str,
+                        help='Path to frozen split summary with hashes')
+    parser.add_argument('--registered-corpus', type=str,
+                        help='Path to corpus NPZ used to create the split')
+    parser.add_argument('--validation-only', action='store_true',
+                        help='Train and select checkpoint without scoring test jobs')
     
     # Training arguments
     parser.add_argument('--epochs', type=int, default=200,
@@ -480,6 +541,10 @@ if __name__ == "__main__":
     # Model arguments
     parser.add_argument('--force-mode', type=str, choices=['full', 'mini'],
                         help='Force full-batch or mini-batch training')
+    parser.add_argument('--force-reload', action='store_true',
+                        help='Delete cached processed graph and rebuild from inputs. '
+                             'Required when reusing a cache root across runs with '
+                             'different graph sizes or k values.')
     
     # Experiment arguments
     parser.add_argument('--config', type=str,

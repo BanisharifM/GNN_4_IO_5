@@ -11,6 +11,7 @@ import numpy as np
 from typing import Dict, Optional, Union, Tuple, List
 from tqdm import tqdm
 import logging
+import math
 import time
 from pathlib import Path
 import json
@@ -63,6 +64,8 @@ class IOPerformanceTrainer:
         self.weight_decay = weight_decay
         self.gradient_clip = gradient_clip
         self.mixed_precision = mixed_precision and dtype != torch.float64  # No mixed precision with float64
+        if accumulation_steps < 1:
+            raise ValueError("accumulation_steps must be positive")
         self.accumulation_steps = accumulation_steps
         self.dtype = dtype
         self.save_dir = Path(save_dir)
@@ -126,7 +129,7 @@ class IOPerformanceTrainer:
         """Create learning rate scheduler"""
         if scheduler_type == 'plateau':
             return ReduceLROnPlateau(
-                self.optimizer, mode='min', factor=0.5, patience=10, verbose=True
+                self.optimizer, mode='min', factor=0.5, patience=10
             )
         elif scheduler_type == 'cosine':
             return CosineAnnealingWarmRestarts(
@@ -201,9 +204,13 @@ class IOPerformanceTrainer:
         self.model.train()
         
         total_loss = 0
-        total_rmse = 0
-        total_mae = 0
+        total_squared_error = 0.0
+        total_absolute_error = 0.0
         total_samples = 0
+        total_batches = len(train_loader)
+        if total_batches == 0:
+            raise ValueError("training loader is empty")
+        self.optimizer.zero_grad()
         
         for batch_idx, batch in enumerate(tqdm(train_loader, desc="Training")):
             batch = batch.to(self.device)
@@ -211,24 +218,35 @@ class IOPerformanceTrainer:
             # Forward pass
             if self.mixed_precision:
                 with torch.cuda.amp.autocast():
-                    out = self.model(batch.x, batch.edge_index, batch.edge_attr, batch.batch)
+                    out = self.model(batch.x, batch.edge_index, batch.edge_attr)
             else:
-                out = self.model(batch.x, batch.edge_index, batch.edge_attr, batch.batch)
+                out = self.model(batch.x, batch.edge_index, batch.edge_attr)
+
+            # NeighborLoader puts the supervised seed nodes first. Neighbor
+            # labels must not enter the loss, and graph pooling is not used.
+            batch_size = int(batch.batch_size)
+            out = out[:batch_size]
+            target = batch.y[:batch_size]
+            if out.shape != target.shape:
+                raise ValueError(f"seed prediction and target shapes differ: {out.shape}, {target.shape}")
             
             # Calculate loss
-            loss = self.calculate_rmse_loss(out, batch.y)
-            
-            # Normalize loss for gradient accumulation
-            loss = loss / self.accumulation_steps
+            loss = self.calculate_rmse_loss(out, target)
+
+            # The final window may contain fewer batches than a full window.
+            window_start = (batch_idx // self.accumulation_steps) * self.accumulation_steps
+            window_size = min(self.accumulation_steps, total_batches - window_start)
+            backward_loss = loss / window_size
             
             # Backward pass
             if self.mixed_precision:
-                self.scaler.scale(loss).backward()
+                self.scaler.scale(backward_loss).backward()
             else:
-                loss.backward()
+                backward_loss.backward()
             
             # Update weights
-            if (batch_idx + 1) % self.accumulation_steps == 0:
+            if ((batch_idx + 1) % self.accumulation_steps == 0
+                    or batch_idx + 1 == total_batches):
                 if self.mixed_precision:
                     if self.gradient_clip:
                         self.scaler.unscale_(self.optimizer)
@@ -244,16 +262,16 @@ class IOPerformanceTrainer:
             
             # Calculate metrics
             with torch.no_grad():
-                batch_size = batch.y.size(0)
-                total_loss += loss.item() * batch_size * self.accumulation_steps
-                total_rmse += self.calculate_rmse(out, batch.y).item() * batch_size
-                total_mae += self.calculate_mae(out, batch.y).item() * batch_size
+                total_loss += loss.item() * batch_size
+                error = out - target
+                total_squared_error += torch.sum(error.square()).item()
+                total_absolute_error += torch.sum(error.abs()).item()
                 total_samples += batch_size
         
         return {
             'loss': total_loss / total_samples,
-            'rmse': total_rmse / total_samples,
-            'mae': total_mae / total_samples
+            'rmse': (total_squared_error / total_samples) ** 0.5,
+            'mae': total_absolute_error / total_samples
         }
     
     @torch.no_grad()
@@ -293,26 +311,36 @@ class IOPerformanceTrainer:
         
         # Mini-batch evaluation
         else:
-            total_rmse = 0
-            total_mae = 0
-            total_r2 = 0
+            total_squared_error = 0.0
+            total_absolute_error = 0.0
+            total_target = 0.0
+            total_target_squared = 0.0
             total_samples = 0
             
             for batch in tqdm(data_or_loader, desc="Evaluating"):
                 batch = batch.to(self.device)
                 
-                out = self.model(batch.x, batch.edge_index, batch.edge_attr, batch.batch)
+                out = self.model(batch.x, batch.edge_index, batch.edge_attr)
                 
-                batch_size = batch.y.size(0)
-                total_rmse += self.calculate_rmse(out, batch.y).item() * batch_size
-                total_mae += self.calculate_mae(out, batch.y).item() * batch_size
-                total_r2 += self.calculate_r2(out, batch.y).item() * batch_size
+                batch_size = int(batch.batch_size)
+                out = out[:batch_size]
+                target = batch.y[:batch_size]
+                if out.shape != target.shape:
+                    raise ValueError(f"seed prediction and target shapes differ: {out.shape}, {target.shape}")
+                error = out - target
+                total_squared_error += torch.sum(error.square()).item()
+                total_absolute_error += torch.sum(error.abs()).item()
+                total_target += torch.sum(target.double()).item()
+                total_target_squared += torch.sum(target.double().square()).item()
                 total_samples += batch_size
-            
+
+            target_variance_sum = total_target_squared - total_target ** 2 / total_samples
+            if target_variance_sum <= 0:
+                raise ValueError("cannot calculate R2 for constant mini-batch targets")
             return {
-                'rmse': total_rmse / total_samples,
-                'mae': total_mae / total_samples,
-                'r2': total_r2 / total_samples
+                'rmse': (total_squared_error / total_samples) ** 0.5,
+                'mae': total_absolute_error / total_samples,
+                'r2': 1 - total_squared_error / target_variance_sum
             }
     
     def train(
@@ -328,8 +356,9 @@ class IOPerformanceTrainer:
         Main training loop with early stopping
         """
         logger.info(f"Starting training for {epochs} epochs on {self.device}")
-        logger.info(f"AIIO baselines - Best: {self.aiio_baselines['Best']}, "
-                   f"LightGBM: {self.aiio_baselines['LightGBM']}")
+        if test_data is not None:
+            logger.info(f"Historical AIIO baselines - Best: {self.aiio_baselines['Best']}, "
+                        f"LightGBM: {self.aiio_baselines['LightGBM']}")
         
         # Determine if we're doing full-batch or mini-batch
         is_full_batch = hasattr(train_data, 'x')
@@ -375,21 +404,20 @@ class IOPerformanceTrainer:
                 patience_counter = 0
                 
                 # Compare with AIIO
-                improvement_over_aiio = (self.aiio_baselines['Best'] - val_metrics['rmse']) / self.aiio_baselines['Best'] * 100
+                if test_data is not None:
+                    improvement_over_aiio = (self.aiio_baselines['Best'] - val_metrics['rmse']) / self.aiio_baselines['Best'] * 100
             else:
                 patience_counter += 1
             
             # Logging
             if verbose and epoch % 10 == 0:
                 elapsed = time.time() - start_time
-                logger.info(
-                    f"Epoch {epoch:3d} | "
-                    f"Train RMSE: {train_metrics['rmse']:.4f} | "
-                    f"Val RMSE: {val_metrics['rmse']:.4f} | "
-                    f"Best: {self.best_val_rmse:.4f} | "
-                    f"vs AIIO: {improvement_over_aiio:+.1f}% | "
-                    f"Time: {elapsed:.1f}s"
-                )
+                message = (f"Epoch {epoch:3d} | Train RMSE: {train_metrics['rmse']:.4f} | "
+                           f"Val RMSE: {val_metrics['rmse']:.4f} | "
+                           f"Best: {self.best_val_rmse:.4f}")
+                if test_data is not None:
+                    message += f" | vs historical AIIO: {improvement_over_aiio:+.1f}%"
+                logger.info("%s | Time: %.1fs", message, elapsed)
             
             # W&B logging
             if self.use_wandb:
@@ -438,7 +466,8 @@ class IOPerformanceTrainer:
         target: torch.Tensor
     ) -> torch.Tensor:
         """Calculate RMSE loss for training"""
-        return torch.sqrt(torch.mean((pred.squeeze() - target.squeeze()) ** 2))
+        error = pred.squeeze() - target.squeeze()
+        return torch.linalg.vector_norm(error) / math.sqrt(error.numel())
     
     def calculate_rmse(
         self,

@@ -8,7 +8,6 @@ from torch_geometric.loader import NeighborLoader, DataLoader
 from torch_geometric.data import Data
 import logging
 import psutil
-import GPUtil
 from typing import Optional, Union, Tuple
 
 logger = logging.getLogger(__name__)
@@ -71,17 +70,13 @@ class AdaptiveDataLoader:
                 return 'mini'
         else:
             # Check GPU memory
-            try:
-                gpus = GPUtil.getGPUs()
-                if gpus:
-                    available_gpu_mem = gpus[0].memoryFree / 1000  # GB
-                    estimated_usage = self._estimate_memory_usage()
-                    
-                    # Conservative estimate - use 60% of available GPU memory
-                    if estimated_usage < available_gpu_mem * 0.6:
-                        return 'full'
-            except:
-                logger.warning("Could not determine GPU memory, defaulting to mini-batch")
+            free_bytes, _ = torch.cuda.mem_get_info(self.device)
+            available_gpu_mem = free_bytes / 1e9
+            estimated_usage = self._estimate_memory_usage()
+
+            # Conservative estimate - use 60% of available GPU memory
+            if estimated_usage < available_gpu_mem * 0.6:
+                return 'full'
             
             return 'mini'
     
@@ -166,7 +161,7 @@ class AdaptiveDataLoader:
         
         # Training loader
         if masks and 'train_mask' in masks:
-            train_indices = masks['train_mask'].nonzero().squeeze()
+            train_indices = masks['train_mask'].nonzero(as_tuple=True)[0]
             loaders['train'] = NeighborLoader(
                 data,
                 num_neighbors=self.num_neighbors,
@@ -181,7 +176,7 @@ class AdaptiveDataLoader:
         
         # Validation loader
         if masks and 'val_mask' in masks:
-            val_indices = masks['val_mask'].nonzero().squeeze()
+            val_indices = masks['val_mask'].nonzero(as_tuple=True)[0]
             loaders['val'] = NeighborLoader(
                 data,
                 num_neighbors=self.num_neighbors,
@@ -196,7 +191,7 @@ class AdaptiveDataLoader:
         
         # Test loader
         if masks and 'test_mask' in masks:
-            test_indices = masks['test_mask'].nonzero().squeeze()
+            test_indices = masks['test_mask'].nonzero(as_tuple=True)[0]
             loaders['test'] = NeighborLoader(
                 data,
                 num_neighbors=self.num_neighbors,
@@ -216,18 +211,13 @@ class AdaptiveDataLoader:
         stats = {}
         
         if self.device.type == 'cuda':
-            torch.cuda.synchronize()
-            stats['gpu_allocated'] = torch.cuda.memory_allocated() / 1e9
-            stats['gpu_reserved'] = torch.cuda.memory_reserved() / 1e9
-            
-            try:
-                gpus = GPUtil.getGPUs()
-                if gpus:
-                    stats['gpu_total'] = gpus[0].memoryTotal / 1000
-                    stats['gpu_free'] = gpus[0].memoryFree / 1000
-                    stats['gpu_used'] = gpus[0].memoryUsed / 1000
-            except:
-                pass
+            torch.cuda.synchronize(self.device)
+            stats['gpu_allocated'] = torch.cuda.memory_allocated(self.device) / 1e9
+            stats['gpu_reserved'] = torch.cuda.memory_reserved(self.device) / 1e9
+            free_bytes, total_bytes = torch.cuda.mem_get_info(self.device)
+            stats['gpu_total'] = total_bytes / 1e9
+            stats['gpu_free'] = free_bytes / 1e9
+            stats['gpu_used'] = (total_bytes - free_bytes) / 1e9
         
         stats['ram_available'] = psutil.virtual_memory().available / 1e9
         stats['ram_used'] = psutil.virtual_memory().used / 1e9

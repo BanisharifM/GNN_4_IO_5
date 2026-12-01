@@ -73,17 +73,16 @@ class EnhancedGATConv(nn.Module):
             if edge_attr is not None:
                 edge_attr = edge_attr.double()
         
-        # Forward pass with attention weights
-        out, attention = self.gat_conv(
-            x, edge_index, edge_attr,
-            return_attention_weights=True
-        )
-        
-        # Store attention weights for analysis
         if return_attention_weights:
-            self.attention_weights = attention
-        
-        return out, attention if return_attention_weights else (out, None)
+            out, attention = self.gat_conv(
+                x, edge_index, edge_attr, return_attention_weights=True
+            )
+        else:
+            out = self.gat_conv(x, edge_index, edge_attr)
+            attention = None
+
+        self.attention_weights = attention
+        return out, attention
 
 
 class IOPerformanceGAT(nn.Module):
@@ -103,6 +102,7 @@ class IOPerformanceGAT(nn.Module):
         pool_type: str = 'mean',
         residual: bool = True,
         layer_norm: bool = True,
+        layer_norm_mode: str = 'graph',
         feature_augmentation: bool = True,
         dtype: torch.dtype = torch.float64
     ):
@@ -117,6 +117,8 @@ class IOPerformanceGAT(nn.Module):
             pool_type: Global pooling type ('mean', 'max', 'add')
             residual: Use residual connections
             layer_norm: Use layer normalization
+            layer_norm_mode: PyG normalization scope, graph for legacy checkpoints
+                or node for batch-independent inductive predictions
             feature_augmentation: Add statistical features
             dtype: Data type (float64 for precision)
         """
@@ -129,6 +131,9 @@ class IOPerformanceGAT(nn.Module):
         self.dropout = dropout
         self.residual = residual
         self.layer_norm = layer_norm
+        if layer_norm_mode not in ('graph', 'node'):
+            raise ValueError(f"Unknown layer normalization mode: {layer_norm_mode}")
+        self.layer_norm_mode = layer_norm_mode
         self.feature_augmentation = feature_augmentation
         self.dtype = dtype
         
@@ -164,7 +169,7 @@ class IOPerformanceGAT(nn.Module):
             # Layer normalization
             if layer_norm:
                 norm_channels = out_channels * self.heads[i]
-                self.layer_norms.append(LayerNorm(norm_channels))
+                self.layer_norms.append(LayerNorm(norm_channels, mode=layer_norm_mode))
             
             # Residual projection if dimensions don't match
             if residual and in_channels != out_channels * self.heads[i]:

@@ -64,8 +64,9 @@ class PerformanceMetrics:
         
         # Denormalize if needed
         if self.denormalize and self.log_scale:
-            predictions = np.exp(predictions) - 1
-            targets = np.exp(targets) - 1
+            log_base = np.log(10.0)
+            predictions = np.expm1(predictions * log_base)
+            targets = np.expm1(targets * log_base)
         
         # Calculate metrics
         metrics = {
@@ -79,8 +80,9 @@ class PerformanceMetrics:
         # Add normalized metrics if denormalized
         if self.denormalize:
             # Also calculate on log scale for comparison with AIIO
-            log_pred = np.log(predictions + 1)
-            log_target = np.log(targets + 1)
+            log_base = np.log(10.0)
+            log_pred = np.log1p(predictions) / log_base
+            log_target = np.log1p(targets) / log_base
             metrics['rmse_log'] = np.sqrt(mean_squared_error(log_target, log_pred))
             metrics['mae_log'] = mean_absolute_error(log_target, log_pred)
         
