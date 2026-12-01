@@ -1,0 +1,101 @@
+{
+  "cases": [
+    {
+      "id": "casino_block_frequency_traced_24399113", "family": "CASINO", "full_application": true,
+      "action_type": "block_frequency", "action": "vmc_nblock 1024 to 256 with equal executed samples",
+      "root": "scratch", "source": "casino_metadata_pairs_24399113/summary.json", "format": "casino",
+      "storage_tier": "/work/hdd", "profiler": "Darshan", "prior_outcome_exposed": true,
+      "baseline_features_root": "repo", "baseline_features": "real_applications/results/casino/baseline_24094761/features.json",
+      "baseline_profile_relation": "same_config_earlier_run",
+      "target_in_production_features": true
+    },
+    {
+      "id": "casino_history_averaging_traced_24443903", "family": "CASINO", "full_application": true,
+      "action_type": "history_averaging", "action": "vmc_ave_period 1 to 2",
+      "root": "scratch", "source": "casino_smallwrite_pairs_24443903/summary.json", "format": "casino",
+      "storage_tier": "/work/hdd", "profiler": "Darshan", "prior_outcome_exposed": true,
+      "baseline_features_root": "repo", "baseline_features": "real_applications/results/casino/baseline_24094761/features.json",
+      "baseline_profile_relation": "same_config_earlier_run",
+      "target_in_production_features": true
+    },
+    {
+      "id": "casino_block_frequency_plain_24446038", "family": "CASINO", "full_application": true,
+      "action_type": "block_frequency", "action": "vmc_nblock 1024 to 256 with equal executed samples",
+      "root": "scratch", "source": "casino_no_darshan_11pairs_24446038/summary.json", "format": "casino",
+      "storage_tier": "/work/hdd", "profiler": "none", "prior_outcome_exposed": true,
+      "baseline_features_root": "repo", "baseline_features": "real_applications/results/casino/baseline_24094761/features.json",
+      "baseline_profile_relation": "same_config_earlier_run",
+      "target_in_production_features": true
+    },
+    {
+      "id": "casino_history_averaging_plain_24446519", "family": "CASINO", "full_application": true,
+      "action_type": "history_averaging", "action": "vmc_ave_period 1 to 2",
+      "root": "scratch", "source": "casino_sw_no_darshan_11pairs_24446519/summary.json", "format": "casino",
+      "storage_tier": "/work/hdd", "profiler": "none", "prior_outcome_exposed": true,
+      "baseline_features_root": "repo", "baseline_features": "real_applications/results/casino/baseline_24094761/features.json",
+      "baseline_profile_relation": "same_config_earlier_run",
+      "target_in_production_features": true
+    },
+    {
+      "id": "wacomm_save_input_23850577", "family": "WaComM++", "full_application": true,
+      "action_type": "optional_input_copy", "action": "save_input true to false",
+      "root": "repo", "source": "real_applications/results/wacomm/series_23850577/audit.json", "format": "wacomm",
+      "storage_tier": "/work/hdd", "profiler": "Darshan", "prior_outcome_exposed": true,
+      "baseline_features_root": "scratch", "baseline_features": "action_gate_2026-11-30/wacomm_first_baseline_features.json",
+      "baseline_profile_relation": "paired_first_baseline",
+      "target_in_production_features": false
+    },
+    {
+      "id": "wrf_history_io_2026_09_24", "family": "WRF", "full_application": true,
+      "action_type": "parallel_netcdf_history", "action": "io_form_history 2 to 11",
+      "root": "iosage", "source": "results/apps/wrf/attempt_2026-09-24_a/audit.json", "format": "audit", "pair_key": "W1:W2",
+      "storage_tier": "/work/hdd", "profiler": "Darshan", "prior_outcome_exposed": true,
+      "baseline_features_root": "scratch", "baseline_features": "action_gate_2026-11-30/wrf_history_first_baseline_features.json",
+      "baseline_profile_relation": "paired_first_baseline",
+      "target_in_production_features": false
+    },
+    {
+      "id": "wrf_restart_io_2026_09_30", "family": "WRF", "full_application": true,
+      "action_type": "parallel_netcdf_restart", "action": "io_form_restart 2 to 11, hourly restart",
+      "root": "iosage", "source": "results/apps/wrf_restart/attempt_restart_2026-09-30_a/audit.json", "format": "audit", "pair_key": "WR1:WR2",
+      "storage_tier": "/work/hdd", "profiler": "Darshan", "prior_outcome_exposed": true,
+      "baseline_features_root": "scratch", "baseline_features": "action_gate_2026-11-30/wrf_restart_first_baseline_features.json",
+      "baseline_profile_relation": "paired_first_baseline",
+      "target_in_production_features": false
+    },
+    {
+      "id": "wrf_restart10_io_2026_09_30", "family": "WRF", "full_application": true,
+      "action_type": "parallel_netcdf_restart", "action": "io_form_restart 2 to 11, ten-minute restart",
+      "root": "iosage", "source": "results/apps/wrf_restart_10min/attempt_restart10_2026-09-30_a/audit.json", "format": "audit", "pair_key": "WR10_1:WR10_2",
+      "storage_tier": "/work/hdd", "profiler": "Darshan", "prior_outcome_exposed": true,
+      "baseline_features_root": "scratch", "baseline_features": "action_gate_2026-11-30/wrf_restart10_first_baseline_features.json",
+      "baseline_profile_relation": "paired_first_baseline",
+      "target_in_production_features": false
+    },
+    {
+      "id": "nek5000_file_grouping_2026_11_12", "family": "Nek5000", "full_application": true,
+      "action_type": "shared_checkpoint_file", "action": "writeNFiles 32 to 1",
+      "root": "repo", "source": "real_applications/results/nek5000/scored_graphxio_nek5000_2026-11-12_a/audit.json", "format": "audit", "pair_key": "N2:N1",
+      "storage_tier": "/work/hdd", "profiler": "Darshan", "prior_outcome_exposed": true,
+      "baseline_features_root": "repo", "baseline_features": "real_applications/results/nek5000/baseline_23851158/features.json",
+      "baseline_profile_relation": "same_config_earlier_run",
+      "target_in_production_features": false
+    },
+    {
+      "id": "lammps_dump_sharding_2026_11_12", "family": "LAMMPS", "full_application": true,
+      "action_type": "per_rank_dump_files", "action": "single dump file to 32 rank files",
+      "root": "repo", "source": "real_applications/results/lammps/scored_graphxio_lammps_2026-11-12_a/audit.json", "format": "audit", "pair_key": "LD1:LD2",
+      "storage_tier": "/work/hdd", "profiler": "Darshan", "prior_outcome_exposed": true,
+      "baseline_profile_relation": "none",
+      "target_in_production_features": false
+    },
+    {
+      "id": "openpmd_collective_2026_11_12", "family": "openPMD h5bench", "full_application": false,
+      "action_type": "collective_mpiio", "action": "independent to collective MPI-IO",
+      "root": "repo", "source": "real_applications/results/openpmd/scored_graphxio_openpmd_2026-11-12_a/audit.json", "format": "audit", "pair_key": "OP1:OP2",
+      "storage_tier": "/work/hdd", "profiler": "Darshan", "prior_outcome_exposed": true,
+      "baseline_profile_relation": "none",
+      "target_in_production_features": false
+    }
+  ]
+}
