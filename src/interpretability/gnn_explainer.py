@@ -112,6 +112,7 @@ class IOGNNExplainer:
         return {
             'node_idx': node_idx,
             'subset': subset,
+            'target_subgraph_idx': int(mapping.item()),
             'edge_index': edge_index,
             'edge_mask': edge_mask,
             'node_mask': node_mask,
@@ -143,7 +144,7 @@ class IOGNNExplainer:
         
         # Feature-level bottlenecks
         if explanation['node_mask'] is not None:
-            feature_importance = explanation['node_mask'][0].cpu().numpy()  # First node is target
+            feature_importance = explanation['node_mask'][explanation['target_subgraph_idx']].cpu().numpy()
             
             for i, importance in enumerate(feature_importance):
                 if importance > self.feature_mask_threshold and i < len(feature_names):
@@ -188,7 +189,7 @@ class IOGNNExplainer:
         # Feature importance
         ax = axes[1]
         if explanation['node_mask'] is not None:
-            feature_importance = explanation['node_mask'][0].cpu().numpy()
+            feature_importance = explanation['node_mask'][explanation['target_subgraph_idx']].cpu().numpy()
             top_k = 15
             top_indices = np.argsort(feature_importance)[::-1][:top_k]
             
@@ -255,7 +256,8 @@ class IOGNNExplainer:
         pos = nx.spring_layout(G, k=2, iterations=50)
         
         # Draw nodes
-        node_colors = ['red' if node == 0 else 'lightblue' for node in G.nodes()]
+        center_local = (subset == center_node).nonzero()[0].item()
+        node_colors = ['red' if node == center_local else 'lightblue' for node in G.nodes()]
         nx.draw_networkx_nodes(G, pos, node_color=node_colors, node_size=500, ax=ax)
         
         # Draw edges with varying width

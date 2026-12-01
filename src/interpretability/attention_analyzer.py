@@ -122,23 +122,23 @@ class AttentionAnalyzer:
             att_info = self.extract_attention_weights(data, node_idx, layer)
             
             # Calculate statistics
-            if len(att_info['outgoing_attention']) > 0:
-                out_att = att_info['outgoing_attention'].cpu()
+            if len(att_info['incoming_attention']) > 0:
+                in_att = att_info['incoming_attention'].cpu()
                 
                 # Multi-head attention: average across heads
-                if out_att.dim() > 1:
-                    out_att = out_att.mean(dim=1)
+                if in_att.dim() > 1:
+                    in_att = in_att.mean(dim=1)
                 
                 results.append({
                     'node_idx': node_idx,
-                    'num_neighbors': len(att_info['outgoing_neighbors']),
-                    'max_attention': out_att.max().item(),
-                    'min_attention': out_att.min().item(),
-                    'mean_attention': out_att.mean().item(),
-                    'std_attention': out_att.std().item(),
-                    'entropy': self._calculate_entropy(out_att),
-                    'top1_neighbor': att_info['outgoing_neighbors'][out_att.argmax()].item(),
-                    'top1_attention': out_att.max().item(),
+                    'num_neighbors': len(att_info['incoming_neighbors']),
+                    'max_attention': in_att.max().item(),
+                    'min_attention': in_att.min().item(),
+                    'mean_attention': in_att.mean().item(),
+                    'std_attention': in_att.std(unbiased=False).item(),
+                    'entropy': self._calculate_entropy(in_att),
+                    'top1_neighbor': att_info['incoming_neighbors'][in_att.argmax()].item(),
+                    'top1_attention': in_att.max().item(),
                     'prediction': att_info['prediction'].item(),
                     'actual': data.y[node_idx].item() if data.y is not None else None
                 })
@@ -171,12 +171,12 @@ class AttentionAnalyzer:
         """
         att_info = self.extract_attention_weights(data, node_idx)
         
-        if len(att_info['outgoing_attention']) == 0:
+        if len(att_info['incoming_attention']) == 0:
             return pd.DataFrame()
         
         # Get attention weights
-        neighbors = att_info['outgoing_neighbors'].cpu().numpy()
-        attention = att_info['outgoing_attention'].cpu()
+        neighbors = att_info['incoming_neighbors'].cpu().numpy()
+        attention = att_info['incoming_attention'].cpu()
         
         # Handle multi-head attention
         if attention.dim() > 1:
@@ -190,29 +190,29 @@ class AttentionAnalyzer:
         # Create DataFrame
         influential = []
         for idx in sorted_idx:
-            neighbor_idx = neighbors[idx]
+            neighbor_idx = int(neighbors[idx])
+            similarity = None
+            if data.edge_attr is not None and neighbor_idx != node_idx:
+                edge_match = ((data.edge_index[0] == neighbor_idx)
+                              & (data.edge_index[1] == node_idx)).nonzero().flatten()
+                if edge_match.numel() != 1:
+                    raise ValueError("incoming neighbor has no unique saved edge weight")
+                similarity = data.edge_attr[edge_match.item()].item()
+            feature_diff = np.abs(
+                data.x[node_idx].detach().cpu().numpy()
+                - data.x[neighbor_idx].detach().cpu().numpy()
+            ).reshape(-1)
+            top_diff_idx = np.argsort(feature_diff)[::-1][:5]
             influential.append({
                 'neighbor_idx': neighbor_idx,
-                'attention_weight': attention[idx],
+                'attention_weight': float(attention[idx]),
                 'neighbor_performance': data.y[neighbor_idx].item() if data.y is not None else None,
-                'similarity': data.edge_attr[idx].item() if data.edge_attr is not None else None
+                'similarity': similarity,
+                'top_diff_features': [self.feature_names[i] for i in top_diff_idx],
+                'top_diff_values': feature_diff[top_diff_idx].tolist(),
             })
         
-        df = pd.DataFrame(influential)
-        
-        # Add feature differences
-        if data.x is not None:
-            target_features = data.x[node_idx].cpu().numpy()
-            for _, row in df.iterrows():
-                neighbor_features = data.x[int(row['neighbor_idx'])].cpu().numpy()
-                feature_diff = np.abs(target_features - neighbor_features)
-                
-                # Find top differing features
-                top_diff_idx = np.argsort(feature_diff)[::-1][:5]
-                row['top_diff_features'] = [self.feature_names[i] for i in top_diff_idx]
-                row['top_diff_values'] = feature_diff[top_diff_idx].tolist()
-        
-        return df
+        return pd.DataFrame(influential)
     
     def attention_based_bottleneck_detection(
         self,
@@ -221,7 +221,9 @@ class AttentionAnalyzer:
         threshold: float = 0.01
     ) -> Dict[str, float]:
         """
-        Detect I/O bottlenecks based on attention-weighted neighbor analysis
+        Rank target features by attention-weighted neighbor differences.
+
+        These scores are descriptive and do not establish physical I/O cost.
         
         Args:
             data: Graph data
@@ -233,11 +235,11 @@ class AttentionAnalyzer:
         """
         att_info = self.extract_attention_weights(data, node_idx)
         
-        if len(att_info['outgoing_attention']) == 0:
+        if len(att_info['incoming_attention']) == 0:
             return {}
         
-        neighbors = att_info['outgoing_neighbors'].cpu().numpy()
-        attention = att_info['outgoing_attention'].cpu()
+        neighbors = att_info['incoming_neighbors'].cpu().numpy()
+        attention = att_info['incoming_attention'].cpu()
         
         # Handle multi-head attention
         if attention.dim() > 1:
@@ -248,29 +250,11 @@ class AttentionAnalyzer:
         mask = attention > threshold
         important_neighbors = neighbors[mask]
         important_attention = attention[mask]
-        
-        # Normalize attention
-        important_attention = important_attention / important_attention.sum()
-        
-        # Calculate weighted feature importance
-        feature_importance = np.zeros(len(self.feature_names))
-        
-        target_features = data.x[node_idx].cpu().numpy()
-        target_performance = data.y[node_idx].item() if data.y is not None else 0
-        
+        feature_importance = np.zeros(len(self.feature_names), dtype=np.float64)
+        target_features = data.x[node_idx].detach().cpu().numpy().reshape(-1)
         for neighbor_idx, att_weight in zip(important_neighbors, important_attention):
-            neighbor_features = data.x[neighbor_idx].cpu().numpy()
-            neighbor_performance = data.y[neighbor_idx].item() if data.y is not None else 0
-            
-            # If neighbor has worse performance, its different features might be bottlenecks
-            if neighbor_performance < target_performance:
-                performance_diff = abs(target_performance - neighbor_performance) + 0.1  # Add small constant to avoid zero
-                feature_diff = np.abs(target_features - neighbor_features)
-                # Ensure all are 1D arrays
-                feature_diff = feature_diff.flatten() if feature_diff.ndim > 1 else feature_diff
-                # Calculate importance contribution
-                importance_contrib = feature_diff * float(att_weight) * float(target_performance - neighbor_performance)
-                feature_importance = feature_importance + importance_contrib
+            neighbor_features = data.x[int(neighbor_idx)].detach().cpu().numpy().reshape(-1)
+            feature_importance += np.abs(target_features - neighbor_features) * float(att_weight)
         
         # Normalize and create dictionary
         if feature_importance.sum() > 0:
@@ -305,7 +289,7 @@ class AttentionAnalyzer:
         """
         att_info = self.extract_attention_weights(data, node_idx)
         
-        if len(att_info['outgoing_attention']) == 0:
+        if len(att_info['incoming_attention']) == 0:
             logger.warning(f"No attention weights for node {node_idx}")
             return
         
@@ -316,8 +300,8 @@ class AttentionAnalyzer:
         G.add_node(node_idx, color='red', size=1000)
         
         # Add neighbors and edges
-        neighbors = att_info['outgoing_neighbors'].cpu().numpy()
-        attention = att_info['outgoing_attention'].cpu()
+        neighbors = att_info['incoming_neighbors'].cpu().numpy()
+        attention = att_info['incoming_attention'].cpu()
         
         if attention.dim() > 1:
             attention = attention.mean(dim=1)
@@ -325,7 +309,7 @@ class AttentionAnalyzer:
         
         for neighbor, att_weight in zip(neighbors, attention):
             G.add_node(neighbor, color='lightblue', size=500)
-            G.add_edge(node_idx, neighbor, weight=att_weight, width=att_weight*10)
+            G.add_edge(neighbor, node_idx, weight=att_weight, width=att_weight*10)
         
         # Layout
         if layout == 'spring':
@@ -389,8 +373,8 @@ class AttentionAnalyzer:
         for node_idx in node_indices:
             att_info = self.extract_attention_weights(data, node_idx, layer)
             
-            if len(att_info['outgoing_attention']) > 0:
-                att = att_info['outgoing_attention'].cpu()
+            if len(att_info['incoming_attention']) > 0:
+                att = att_info['incoming_attention'].cpu()
                 if att.dim() > 1:
                     att = att.mean(dim=1)
                 

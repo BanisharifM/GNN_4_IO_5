@@ -156,28 +156,24 @@ class JobProcessor:
     
     def augment_features(self, features: torch.Tensor) -> torch.Tensor:
         """
-        Augment features from 45 to 49 dimensions
-        
+        Augment features from 45 to 49 dimensions to match the
+        statistics-based augmentation used by IOPerformanceGAT during
+        training (see src/models/gat.py:augment_features). The added 4
+        columns are the row-wise mean, std, min, and max across the 45
+        raw features. Using zeros here causes train/inference skew.
+
         Args:
             features: Original features (N, 45)
-        
+
         Returns:
             Augmented features (N, 49)
         """
         if features.shape[1] == 45:
-            # Add 4 graph-based features
-            # For now, using placeholders - in practice, compute from graph
-            n_nodes = features.shape[0]
-            augmented = torch.zeros(n_nodes, 4, device=features.device)
-            
-            # Could compute actual graph features here:
-            # augmented[:, 0] = node_degrees / max_degree
-            # augmented[:, 1] = clustering_coefficients
-            # augmented[:, 2] = betweenness_centrality
-            # augmented[:, 3] = closeness_centrality
-            
-            return torch.cat([features, augmented], dim=1)
-        
+            x_mean = features.mean(dim=1, keepdim=True)
+            x_std = features.std(dim=1, keepdim=True)
+            x_min = features.min(dim=1, keepdim=True)[0]
+            x_max = features.max(dim=1, keepdim=True)[0]
+            return torch.cat([features, x_mean, x_std, x_min, x_max], dim=1)
         return features
     
     def process_new_job(
