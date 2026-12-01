@@ -194,6 +194,7 @@ catboost_info/*
 **/.ruff_cache/
 /cluster2026/data/
 /cluster2026/results/
+/cluster2026/experiments/
 /real_applications/results/
 
 # Internal review and rebuttal working notes
