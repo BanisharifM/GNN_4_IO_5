@@ -1,12 +1,12 @@
 """
 Data loader for training features and similarity matrices
 """
-import pandas as pd
-import numpy as np
-import scipy.sparse as sp
 import logging
 from pathlib import Path
-from typing import Optional, Tuple
+
+import numpy as np
+import pandas as pd
+import scipy.sparse as sp
 
 logger = logging.getLogger(__name__)
 
@@ -52,25 +52,86 @@ class DataLoader:
     
     def load_similarity_matrix(self, matrix_path: str) -> sp.spmatrix:
         """
-        Load similarity matrix from npz file
-        
+        Load similarity matrix from an npz file.
+
+        Three on-disk formats are supported:
+
+        1. scipy.sparse npz, written by `scipy.sparse.save_npz`. This is
+           the canonical format and the historical default.
+        2. The older GraphXIO archive with `edges` (E x 2) and `weights` (E,).
+        3. The Cluster graph archive with `edge_index` (2 x E),
+           `edge_weight` (E,), and `num_nodes`.
+
+        Project archives are converted to CSR in memory. The on-disk file
+        is not modified.
+
         Args:
-            matrix_path: Path to similarity matrix npz file
-            
+            matrix_path: Path to similarity matrix npz file.
+
         Returns:
-            Sparse similarity matrix
+            Sparse similarity matrix.
         """
         matrix_path = Path(matrix_path)
         if not matrix_path.exists():
             raise FileNotFoundError(f"Similarity matrix not found: {matrix_path}")
-        
+
         logger.info(f"Loading similarity matrix from: {matrix_path}")
-        self.similarity_matrix = sp.load_npz(matrix_path)
-        logger.info(f"Loaded similarity matrix with shape: {self.similarity_matrix.shape}")
-        
-        return self.similarity_matrix
+        try:
+            mat = sp.load_npz(matrix_path)
+            logger.info(
+                f"Loaded similarity matrix (scipy sparse) with shape: {mat.shape}, nnz={mat.nnz}"
+            )
+            self.similarity_matrix = mat
+            return self.similarity_matrix
+        except (ValueError, OSError) as scipy_err:
+            with np.load(matrix_path, allow_pickle=False) as npz:
+                keys = set(npz.files)
+                if {'edges', 'weights'} <= keys:
+                    edges = npz['edges']
+                    weights = npz['weights']
+                    if edges.ndim != 2 or edges.shape[1] != 2:
+                        raise ValueError(f"expected edges with shape (E, 2): {edges.shape}")
+                    row, col = edges[:, 0], edges[:, 1]
+                elif {'edge_index', 'edge_weight'} <= keys:
+                    edges = npz['edge_index']
+                    weights = npz['edge_weight']
+                    if edges.ndim != 2 or edges.shape[0] != 2:
+                        raise ValueError(f"expected edge_index with shape (2, E): {edges.shape}")
+                    row, col = edges[0], edges[1]
+                else:
+                    raise ValueError(
+                        f"unsupported similarity archive {matrix_path}: "
+                        f"Scipy error: {scipy_err}; available keys: {sorted(keys)}"
+                    ) from scipy_err
+
+                if not np.issubdtype(edges.dtype, np.integer):
+                    raise ValueError("edge indices must be integers")
+                if weights.ndim != 1 or weights.shape[0] != row.shape[0]:
+                    raise ValueError("one edge weight is required per edge")
+                if not np.issubdtype(weights.dtype, np.number) or not np.isfinite(weights).all():
+                    raise ValueError("edge weights must be finite numbers")
+
+                declared_nodes = int(npz['num_nodes']) if 'num_nodes' in keys else None
+                feature_nodes = int(npz['features'].shape[0]) if 'features' in keys else None
+                if (declared_nodes is not None and feature_nodes is not None
+                        and declared_nodes != feature_nodes):
+                    raise ValueError("num_nodes differs from feature rows")
+                n = declared_nodes if declared_nodes is not None else feature_nodes
+                if n is None:
+                    if row.size == 0:
+                        raise ValueError("empty edge archive needs num_nodes or features")
+                    n = int(max(row.max(), col.max())) + 1
+                if n <= 0 or (row.size and (min(row.min(), col.min()) < 0
+                                                or max(row.max(), col.max()) >= n)):
+                    raise ValueError("edge index outside declared node range")
+
+            mat = sp.csr_matrix((weights, (row, col)), shape=(n, n))
+            logger.info("Loaded project similarity archive as CSR: shape=%s, nnz=%d",
+                        mat.shape, mat.nnz)
+            self.similarity_matrix = mat
+            return mat
     
-    def load_test_sample(self, test_path: str) -> Tuple[np.ndarray, float]:
+    def load_test_sample(self, test_path: str) -> tuple[np.ndarray, float]:
         """
         Load test sample from CSV
         
