@@ -23,11 +23,21 @@ n_neighbors=51, n_jobs=16, metric='euclidean')`, followed by
 `kneighbors(X, n_neighbors=51)` and removal of the first returned neighbor,
 reproduced every archived edge index and edge weight. In tied-distance
 rows, dropping the first entry can leave the query node among the next
-50 entries. The current script calls `kneighbors(X=None, n_neighbors=50)`
-and checks that no self neighbor remains. These are different graph
-construction procedures. The current script cannot be cited as the exact
-source of the archived graph without a versioned legacy path or a rebuilt
-graph and corresponding rerun.
+50 entries. The script's default calls `kneighbors(X=None,
+n_neighbors=50)` and checks that no self neighbor remains. These are
+different graph construction procedures.
+
+The builder now exposes `--neighbor-query archived-skip-first` for exact
+archive replay. A complete run on the same 1K input with this flag
+produced arrays identical to the archive for all five saved NPZ fields:
+`edge_index`, `edge_weight`, `num_nodes`, `features`, and `target`. The
+output is under
+`/work/hdd/bdau/mbanisharifdehkordi/bench_scratch/graphxio_archive_legacy_final_2026-11-30/`.
+The default nonself mode remains for new graphs. A separate real-input
+smoke with `--k-list 2 --no-standardize` produced 2,000 edges and no self
+edges. The focused neighbor-query test passed on 2026-11-30. Exact
+archive replay does not remove the 30 self edges from historical results;
+the paper must describe or revisit that graph if it relies on the archive.
 
 The archived launcher group is also not ready for a runnable public source
 release. `slurm/baseline/` points to the nonexistent
